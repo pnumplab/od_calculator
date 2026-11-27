@@ -136,7 +136,24 @@ function fmtVolume(ml) {
 
 function schedule() { clearTimeout(timer); timer = setTimeout(calculate, 150); }
 
-async function calculate() {
+const LINEAR_LIMIT = 1.0; // 이 값을 넘는 측정 OD는 분광광도계 직선 구간을 벗어날 수 있다
+
+// 필요한 균액(mL) = 목표 OD unit ÷ (측정 OD × 희석 배수)
+function compute(odText, dilText, target, cells) {
+  const od = Number(odText), dilution = dilText === '' ? 1 : Number(dilText);
+  if (odText === '' || !Number.isFinite(od)) return {error: 'OD값을 숫자로 입력하세요.'};
+  if (od <= 0) return {error: 'OD값은 0보다 커야 합니다.'};
+  if (!Number.isFinite(dilution) || dilution < 1) return {error: '희석 배수는 1 이상이어야 합니다.'};
+  if (!Number.isFinite(target) || target <= 0) return {error: '목표 OD unit은 0보다 커야 합니다.'};
+  if (cells !== null && !(cells > 0)) return {error: 'OD 1.0당 세포 수를 숫자로 입력하세요. (예: 8e8)'};
+  const actual_od = od * dilution;
+  const r = {measured_od: od, dilution, actual_od, volume_ml: target / actual_od, warning: null};
+  if (od > LINEAR_LIMIT) r.warning = `측정값이 ${LINEAR_LIMIT}을 넘습니다. 희석 후 재측정을 권장합니다.`;
+  if (cells !== null) r.total_cells = target * cells;
+  return r;
+}
+
+function calculate() {
   const trs = [...rowsEl.querySelectorAll('tr.sample')];
   const samples = trs.map(tr => ({
     name: tr.querySelector('.name').value,
@@ -146,22 +163,14 @@ async function calculate() {
   const showCells = cellsEl.value.trim() !== '';
   cellsHead.hidden = !showCells;
 
-  let results = [];
-  try {
-    const res = await fetch('/api/calculate', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        target_od_units: targetEl.value, cells_per_od_ml: cellsEl.value.trim(), samples,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error);
-    results = data.results;
-  } catch (e) {
-    results = samples.map(() => ({error: e.message || '서버에 연결할 수 없습니다.'}));
-  }
-  lastResults = results;
+  const target = Number(targetEl.value);
+  const cells = showCells ? Number(cellsEl.value.trim()) : null;
+  const results = samples.map(s => {
+    const r = compute(s.od, s.dilution, target, cells);
+    r.name = s.name.trim();
+    return r;
+  });
+  lastResults = results.filter((r, i) => samples[i].od !== '');
 
   trs.forEach((tr, i) => {
     const r = results[i], empty = samples[i].od === '';
