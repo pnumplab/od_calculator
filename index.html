@@ -75,12 +75,12 @@
   .chip { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
   .balance { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
   .balance svg { flex: 0 0 260px; width: 260px; max-width: 100%; height: auto; margin: 0 auto; }
-  .balance .scroll { flex: 1 1 100%; }
-  #pairs { min-width: 640px; }
-  #pairs tr.over td { color: var(--warn); }
+  .balance .scroll { flex: 1 1 320px; }
+  #pairs { min-width: 320px; }
+  #advice { margin: 0 0 12px; padding-left: 20px; font-size: .9rem; }
+  #advice:empty { display: none; }
+  #pairs tr.bal td { color: var(--muted); }
   #pairs td.num { white-space: nowrap; }
-  #pairs td.todo { font-size: .85rem; }
-  label.tol { max-width: 420px; margin: 8px 0 12px; }
   #pairs td { border-top: 1px solid var(--line); padding: 6px; font-variant-numeric: tabular-nums; }
   #pairs td.name { max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   svg text { font-family: inherit; }
@@ -134,28 +134,34 @@
 
   <div class="card">
     <h2>원심분리기 균형 (24구 로터)</h2>
-    <label class="tol">마주 보는 튜브의 허용 오차 (g) – 원심분리기 설명서 값으로 바꾸세요
-      <input id="tol" type="number" min="0" step="any" value="0.1">
-    </label>
+    <div class="settings" style="margin:8px 0 12px">
+      <label>허용 불균형 (g) – 원심분리기 설명서 값으로 바꾸세요
+        <input id="tol" type="number" min="0" step="any" value="0.1">
+      </label>
+      <label>빈 튜브 1개 무게 (g)
+        <input id="tubeMass" type="number" min="0" step="any" value="1">
+      </label>
+    </div>
     <p class="sub" id="balanceMsg" style="margin-bottom:0"></p>
     <div id="balanceBody" hidden>
       <div class="totals">
-        <div class="total"><small><span class="chip" style="background:var(--a)"></span>A 그룹 합계</small><b id="sumA"></b></div>
-        <div class="total"><small><span class="chip" style="background:var(--b)"></span>B 그룹 합계</small><b id="sumB"></b></div>
-        <div class="total"><small>두 그룹 차이</small><b id="sumDiff"></b></div>
+        <div class="total"><small>남은 불균형 (벡터 합)</small><b id="residual"></b></div>
+        <div class="total"><small>판정</small><b id="verdict"></b></div>
+        <div class="total"><small>튜브 수</small><b id="tubeCount"></b></div>
       </div>
+      <ul id="advice"></ul>
       <div class="balance">
         <svg id="rotor" viewBox="-140 -140 280 280" role="img" aria-label="24구 로터 배치도"></svg>
         <div class="scroll">
           <table id="pairs">
             <thead>
-              <tr><th>A 위치</th><th>샘플</th><th class="num">균액</th><th>B 위치</th><th>샘플</th><th class="num">균액</th><th class="num">질량 차이</th><th>조치</th></tr>
+              <tr><th>자리</th><th>튜브</th><th class="num">액체</th><th class="num">질량</th><th>맞은편 자리</th></tr>
             </thead>
             <tbody id="pairRows"></tbody>
           </table>
         </div>
       </div>
-      <p class="formula" style="margin-top:12px">부피순으로 정렬해 양이 비슷한 샘플끼리 짝짓고 서로 마주 보는 자리(n번 ↔ n+12번)에 놓습니다. 각 짝의 방향은 두 그룹 합계 차이가 가장 작아지도록 정합니다. 질량은 밀도 1 g/mL, 튜브 무게는 모두 같다고 보고 계산합니다. 동그라미 안 숫자는 샘플 번호(#)입니다.</p>
+      <p class="formula" style="margin-top:12px">튜브마다 질량(빈 튜브 + 액체, 밀도 1 g/mL)에 자리 방향을 곱한 벡터를 만들고, 모두 더한 벡터의 크기가 가장 작아지는 자리 배치를 찾습니다. 허용 불균형을 넘으면 물을 넣은 균형용 튜브를 빈자리에 더합니다. 동그라미 안 숫자는 샘플 번호(#), 빨간 화살표는 남은 불균형의 방향입니다.</p>
     </div>
   </div>
 
@@ -169,6 +175,7 @@ const dilAllEl = document.getElementById('dilAll');
 const organismEl = document.getElementById('organism');
 const roundEl = document.getElementById('roundUl');
 const tolEl = document.getElementById('tol');
+const tubeMassEl = document.getElementById('tubeMass');
 const DENSITY = 1.0; // 균액·물의 밀도 (g/mL)
 const ROTOR_HOLES = 24;
 const LINEAR_LIMIT = 1.0; // 이 값을 넘는 측정 OD는 분광광도계 직선 구간을 벗어날 수 있다
@@ -199,7 +206,7 @@ function addRow(focus) {
 
 function fmtVolume(ml) {
   const ul = ml * 1000;
-  if (ml >= 1) return ml.toFixed(3) + ' mL';
+  if (ml >= 0.9995) return ml.toFixed(3) + ' mL';
   if (roundEl.checked && ul >= 99.95) return ul.toFixed(0) + ' µL';
   return ul.toFixed(1) + ' µL';
 }
@@ -227,88 +234,243 @@ function compute(odText, dilText, target, cellsPerOd) {
   return r;
 }
 
-// 1) 부피순으로 정렬해 이웃한 샘플끼리 짝짓고 서로 마주 보게 놓는다.
-// 2) 각 짝에서 무거운 쪽을 어느 그룹에 둘지 정해 두 그룹 합계 차이를 최소로 한다. (짝은 최대 12개 → 2^12가지)
-// 홀수면 남는 샘플(가장 적은 것) 맞은편에 같은 양의 물을 넣은 균형용 튜브를 둔다.
-function balance(items) {
-  const sorted = [...items].sort((x, y) => y.volume_ml - x.volume_ml);
-  const pairs = [];
-  for (let i = 0; i + 1 < sorted.length; i += 2) pairs.push([sorted[i], sorted[i + 1]]);
-  const diffs = pairs.map(([hi, lo]) => hi.volume_ml - lo.volume_ml);
-  let best = 0, bestAbs = Infinity;
-  for (let mask = 0; mask < (1 << pairs.length); mask++) {
-    let d = 0;
-    for (let k = 0; k < diffs.length; k++) d += (mask >> k & 1) ? -diffs[k] : diffs[k];
-    if (Math.abs(d) < bestAbs) { bestAbs = Math.abs(d); best = mask; }
+// ── 벡터 균형 ─────────────────────────────────────────────────────────────
+// 자리 h(0~23)의 단위 벡터. 1번 자리가 맨 위, 시계 방향.
+const UX = [], UY = [];
+for (let h = 0; h < ROTOR_HOLES; h++) {
+  const ang = h / ROTOR_HOLES * 2 * Math.PI - Math.PI / 2;
+  UX.push(Math.cos(ang)); UY.push(Math.sin(ang));
+}
+
+// 입력이 같으면 항상 같은 배치가 나오도록 시드 고정 난수를 쓴다
+function makeRandom(seed) {
+  return () => {
+    seed = seed + 0x6D2B79F5 | 0;
+    let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+function resultant(mass, pos) {
+  let x = 0, y = 0;
+  for (let i = 0; i < mass.length; i++) { x += mass[i] * UX[pos[i]]; y += mass[i] * UY[pos[i]]; }
+  return [x, y];
+}
+
+// 대칭 패턴 초기 배치: 마주 보는 쌍(2개)과 정삼각형(3개)을 조합해 자리를 고르고,
+// 질량이 비슷한 튜브끼리 같은 쌍·삼각형에 넣는다. (질량이 모두 같으면 이것만으로 균형)
+function patternLayout(mass) {
+  const n = mass.length, half = ROTOR_HOLES / 2, third = ROTOR_HOLES / 3;
+  const order = mass.map((_, i) => i).sort((a, b) => mass[b] - mass[a]);
+  const pos = new Array(n), used = new Set();
+  let rest = order;
+  if (n % 2 === 1 && n >= 3) {
+    rest = order.slice(0, n - 3);
+    order.slice(n - 3).forEach((t, k) => { pos[t] = k * third; used.add(k * third); });
   }
-  const slots = pairs.map(([hi, lo], k) => {
-    const flip = best >> k & 1;
-    return {hole: k + 1, a: flip ? lo : hi, b: flip ? hi : lo, water: null};
-  });
-  if (sorted.length % 2) {
-    const last = sorted[sorted.length - 1];
-    slots.push({hole: slots.length + 1, a: last, b: null, water: last.volume_ml});
+  const spread = [0, 6, 3, 9, 1, 7, 4, 10, 2, 8, 5, 11].filter(h => !used.has(h) && !used.has(h + half));
+  for (let k = 0; k + 1 < rest.length && k / 2 < spread.length; k += 2) {
+    const h = spread[k / 2];
+    pos[rest[k]] = h; pos[rest[k + 1]] = h + half; used.add(h); used.add(h + half);
   }
-  return slots;
+  for (let t = 0, h = 0; t < n; t++) { // 패턴에 못 넣은 튜브(1개뿐이거나 23개일 때)는 남는 자리에
+    if (pos[t] !== undefined) continue;
+    while (used.has(h)) h++;
+    pos[t] = h; used.add(h);
+  }
+  return pos;
+}
+
+// 담금질(simulated annealing): 튜브 두 개의 자리를 바꾸거나 빈자리로 옮기면서
+// 합 벡터의 크기를 줄여 나간다. 끝나면 더 줄일 수 없을 때까지 한 수씩 다듬는다.
+function anneal(mass, start, rand, steps) {
+  const n = mass.length, pos = start.slice(), at = new Array(ROTOR_HOLES).fill(-1);
+  pos.forEach((h, i) => { at[h] = i; });
+  let [x, y] = resultant(mass, pos), f = Math.hypot(x, y);
+  let best = pos.slice(), bestF = f;
+  const tryMove = (i, h) => { // 튜브 i를 자리 h로 (다른 튜브가 있으면 맞바꿈)
+    const from = pos[i], j = at[h];
+    let nx = x + mass[i] * (UX[h] - UX[from]), ny = y + mass[i] * (UY[h] - UY[from]);
+    if (j >= 0) { nx += mass[j] * (UX[from] - UX[h]); ny += mass[j] * (UY[from] - UY[h]); }
+    return [nx, ny, j, from];
+  };
+  const apply = (i, h, nx, ny, j, from) => {
+    pos[i] = h; at[h] = i; at[from] = j; if (j >= 0) pos[j] = from;
+    x = nx; y = ny; f = Math.hypot(x, y);
+    if (f < bestF - 1e-12) { bestF = f; best = pos.slice(); }
+  };
+  const mean = mass.reduce((a, b) => a + b, 0) / n;
+  let temp = mean * 0.5;
+  const cool = Math.pow(1e-5, 1 / steps);
+  for (let s = 0; s < steps && bestF > 1e-9; s++, temp *= cool) {
+    const i = Math.floor(rand() * n), h = Math.floor(rand() * ROTOR_HOLES);
+    if (h === pos[i]) continue;
+    const [nx, ny, j, from] = tryMove(i, h), nf = Math.hypot(nx, ny);
+    if (nf < f || rand() < Math.exp((f - nf) / temp)) apply(i, h, nx, ny, j, from);
+  }
+  // 다듬기: 가장 좋았던 배치에서 시작해 나아지는 수가 없을 때까지
+  best.forEach((h, i) => { pos[i] = h; }); at.fill(-1); pos.forEach((h, i) => { at[h] = i; });
+  [x, y] = resultant(mass, pos); f = Math.hypot(x, y);
+  for (let improved = true; improved && f > 1e-9;) {
+    improved = false;
+    for (let i = 0; i < n; i++) for (let h = 0; h < ROTOR_HOLES; h++) {
+      if (h === pos[i]) continue;
+      const [nx, ny, j, from] = tryMove(i, h);
+      if (Math.hypot(nx, ny) < f - 1e-12) { apply(i, h, nx, ny, j, from); improved = true; }
+    }
+  }
+  return {pos: best, f: bestF};
+}
+
+function optimize(mass, starts) {
+  const rand = makeRandom(12345);
+  let best = null;
+  const consider = pos => {
+    const [x, y] = resultant(mass, pos), f = Math.hypot(x, y);
+    if (!best || f < best.f - 1e-9) best = {pos, f};
+  };
+  starts.forEach(consider); // 대칭 패턴이 이미 균형이면 그대로 쓴다
+  for (let run = 0; run < 8 && best.f > 1e-9; run++) {
+    let start = starts[run];
+    if (!start) { // 무작위 시작
+      const holes = [...Array(ROTOR_HOLES).keys()];
+      for (let k = holes.length - 1; k > 0; k--) { const r = Math.floor(rand() * (k + 1)); [holes[k], holes[r]] = [holes[r], holes[k]]; }
+      start = holes.slice(0, mass.length);
+    }
+    consider(anneal(mass, start, rand, 30000).pos);
+  }
+  return best;
+}
+
+// 전체 절차: 샘플만으로 배치 → 허용 불균형을 넘으면 균형용 튜브(물)를 최대 3개까지 더해 다시 배치
+function balance(samples, tubeMass, tol) {
+  const tubes = samples.map(r => ({sample: r, liquid: r.volume_ml}));
+  const massOf = t => tubeMass + t.liquid * DENSITY;
+  const cap = Math.max(...samples.map(r => r.volume_ml)); // 균형용 튜브에 넣는 물은 가장 많은 샘플 양까지만
+  let mass = tubes.map(massOf);
+  let sol = optimize(mass, [patternLayout(mass)]);
+
+  // 균형용 튜브 하나의 물 양을, 그 자리에서 합 벡터가 가장 작아지도록 다시 맞춘다
+  const tuneWater = (k) => {
+    const others = mass.slice(); others[k] = 0;
+    const [rx, ry] = resultant(others, sol.pos), h = sol.pos[k];
+    const need = -(rx * UX[h] + ry * UY[h]); // 이 자리에 있어야 할 총질량
+    tubes[k].liquid = Math.min(cap, Math.max(0, (need - tubeMass) / DENSITY));
+    mass[k] = massOf(tubes[k]);
+    const [x, y] = resultant(mass, sol.pos); sol.f = Math.hypot(x, y);
+  };
+
+  // 균형용 튜브 추가: 빈자리 하나, 또는 빈자리 둘의 조합 중 합 벡터를 가장 많이 줄이는 것을 고른다.
+  // 튜브 하나의 질량은 (빈 튜브) ~ (빈 튜브 + 물 cap) 범위 안에서만 정할 수 있다.
+  const clampMass = m => Math.min(tubeMass + cap * DENSITY, Math.max(tubeMass, m));
+  const bestAddition = () => {
+    const [rx, ry] = resultant(mass, sol.pos), taken = new Set(sol.pos), free = [];
+    for (let h = 0; h < ROTOR_HOLES; h++) if (!taken.has(h)) free.push(h);
+    let one = null, two = null;
+    for (const h of free) {
+      const m = clampMass(-(rx * UX[h] + ry * UY[h]));
+      const f = Math.hypot(rx + m * UX[h], ry + m * UY[h]);
+      if (!one || f < one.f - 1e-12) one = {f, add: [[h, m]]};
+    }
+    for (let i = 0; i < free.length; i++) for (let j = i + 1; j < free.length; j++) {
+      const a = free[i], b = free[j], det = UX[a] * UY[b] - UY[a] * UX[b];
+      if (Math.abs(det) < 1e-9) continue;
+      const ma = clampMass((-rx * UY[b] + ry * UX[b]) / det), mb = clampMass((-ry * UX[a] + rx * UY[a]) / det);
+      const f = Math.hypot(rx + ma * UX[a] + mb * UX[b], ry + ma * UY[a] + mb * UY[b]);
+      if (!two || f < two.f - 1e-12) two = {f, add: [[a, ma], [b, mb]]};
+    }
+    if (one && (one.f <= tol || !two || one.f <= two.f)) return one; // 하나로 충분하면 하나만
+    return two;
+  };
+
+  for (let round = 0; round < 2 && sol.f > tol; round++) {
+    const pick = bestAddition();
+    if (!pick || pick.f >= sol.f - 1e-9) break; // 더해도 나아지지 않음
+    const before = {tubes: tubes.map(t => ({...t})), sol};
+    let seeded = sol.pos.slice();
+    pick.add.forEach(([h, m]) => { tubes.push({sample: null, liquid: (m - tubeMass) / DENSITY}); seeded.push(h); });
+    mass = tubes.map(massOf);
+    sol = optimize(mass, [seeded]);
+    for (let pass = 0; pass < 3; pass++) tubes.forEach((t, k) => { if (!t.sample) tuneWater(k); });
+    if (sol.f >= before.sol.f - 1e-9) { // 안전장치: 나빠졌으면 되돌림
+      tubes.length = 0; before.tubes.forEach(t => tubes.push(t)); mass = tubes.map(massOf); sol = before.sol; break;
+    }
+  }
+
+  // 그래도 남는 불균형: 이미 있는 튜브 두 개(또는 하나)에 액체를 보충해 정확히 0으로 만드는 가장 적은 양
+  let topUp = null;
+  if (sol.f > tol) {
+    const [rx, ry] = resultant(mass, sol.pos);
+    for (let i = 0; i < tubes.length; i++) for (let j = i; j < tubes.length; j++) {
+      const a = sol.pos[i], b = sol.pos[j];
+      let ci, cj;
+      if (i === j) {
+        if (Math.abs(rx * UY[a] - ry * UX[a]) > 1e-9) continue; // 방향이 정확히 맞을 때만
+        ci = -(rx * UX[a] + ry * UY[a]); cj = 0;
+      } else {
+        const det = UX[a] * UY[b] - UY[a] * UX[b];
+        if (Math.abs(det) < 1e-9) continue;
+        ci = (-rx * UY[b] + ry * UX[b]) / det; cj = (-ry * UX[a] + rx * UY[a]) / det;
+      }
+      if (ci < -1e-9 || cj < -1e-9) continue;
+      const total = ci + cj;
+      if (!topUp || total < topUp.total) topUp = {total, items: [[i, ci], [j, cj]].filter(([, c]) => c > 1e-6).map(([k, c]) => ({k, ml: c / DENSITY}))};
+    }
+  }
+  const [x, y] = resultant(mass, sol.pos);
+  return {tubes: tubes.map((t, k) => ({...t, hole: sol.pos[k] + 1, mass: mass[k]})), f: sol.f, x, y, topUp};
 }
 
 function renderBalance(valid) {
   const msg = document.getElementById('balanceMsg');
   const body = document.getElementById('balanceBody');
   body.hidden = true; msg.style.color = '';
-  valid.forEach(r => { r.group = r.hole = undefined; });
-  if (valid.length < 2) { msg.textContent = '계산된 샘플이 2개 이상이면 짝지어 배치해 드립니다.'; return; }
+  valid.forEach(r => { r.hole = undefined; });
+  const tol = Number(tolEl.value), tubeMass = Number(tubeMassEl.value);
+  if (valid.length < 1) { msg.textContent = 'OD값을 입력하면 로터 배치를 계산합니다.'; return; }
   if (valid.length > ROTOR_HOLES) {
     msg.textContent = `샘플이 ${valid.length}개입니다. 로터에는 ${ROTOR_HOLES}개까지만 들어가니 나눠서 돌려 주세요.`;
     return;
   }
-  const slots = balance(valid);
-  const half = ROTOR_HOLES / 2;
-  let sumA = 0, sumB = 0;
-  const holes = {};
-  slots.forEach(s => {
-    s.a.group = 'A'; s.a.hole = s.hole; sumA += s.a.volume_ml; holes[s.hole] = {cls: 'a', label: s.a.idx};
-    if (s.b) { s.b.group = 'B'; s.b.hole = s.hole + half; sumB += s.b.volume_ml; holes[s.hole + half] = {cls: 'b', label: s.b.idx}; }
-    else { sumB += s.water; holes[s.hole + half] = {cls: 'spare', label: '물'}; }
-  });
-  // 마주 보는 튜브의 질량 차이 (튜브 무게는 같다고 보고 액체만 계산)
-  const tol = Number(tolEl.value);
-  const tolOk = tolEl.value.trim() !== '' && Number.isFinite(tol) && tol >= 0;
-  slots.forEach(s => {
-    const vb = s.b ? s.b.volume_ml : s.water;
-    s.diffMl = Math.abs(s.a.volume_ml - vb);
-    s.diffG = s.diffMl * DENSITY;
-    s.over = tolOk && s.diffG > tol + 1e-9;
-    s.light = s.a.volume_ml < vb ? s.a : s.b;
-  });
-  const over = slots.filter(s => s.over).length;
-  const spare = slots.find(s => !s.b);
-  const freePairs = half - slots.length;
-  let text = !tolOk ? '허용 오차를 0 이상의 숫자로 입력하세요.'
-    : over ? `⚠ ${slots.length}쌍 중 ${over}쌍이 허용 오차 ${tol} g을 넘습니다. 아래 조치대로 맞춘 뒤 돌리세요.`
-    : `${slots.length}쌍 모두 허용 오차 ${tol} g 이내입니다.`;
-  if (over && over > freePairs) text += ` 균형용 튜브로 따로 짝지을 빈자리는 ${freePairs}쌍분뿐입니다.`;
-  if (spare) text += ` 샘플 수가 홀수라 #${spare.a.idx} 맞은편 ${spare.hole + half}번에 물 ${fmtVolume(spare.water)}를 넣은 균형용 튜브를 놓으세요.`;
-  msg.textContent = text;
-  msg.style.color = over || !tolOk ? 'var(--warn)' : '';
-  document.getElementById('sumA').textContent = fmtVolume(sumA);
-  document.getElementById('sumB').textContent = fmtVolume(sumB);
-  document.getElementById('sumDiff').textContent = fmtVolume(Math.abs(sumA - sumB));
+  if (tolEl.value.trim() === '' || !(tol >= 0) || tubeMassEl.value.trim() === '' || !(tubeMass >= 0)) {
+    msg.textContent = '허용 불균형과 빈 튜브 무게를 0 이상의 숫자로 입력하세요.'; msg.style.color = 'var(--warn)';
+    return;
+  }
+  const res = balance(valid, tubeMass, tol);
+  const ok = res.f <= tol + 1e-9;
+  const tubes = res.tubes.slice().sort((a, b) => a.hole - b.hole);
+  const balanceTubes = tubes.filter(t => !t.sample);
+  const label = t => t.sample ? `#${t.sample.idx} ${t.sample.name}` : '균형용 튜브 (물)';
+  tubes.forEach(t => { if (t.sample) t.sample.hole = t.hole; });
 
-  const tbody = document.getElementById('pairRows');
-  tbody.replaceChildren(...slots.map(s => {
+  msg.textContent = '';
+  document.getElementById('residual').textContent = res.f.toFixed(3) + ' g';
+  const verdict = document.getElementById('verdict');
+  verdict.textContent = ok ? '허용 범위' : '⚠ 초과';
+  verdict.style.color = ok ? 'var(--accent)' : 'var(--warn)';
+  document.getElementById('tubeCount').textContent =
+    `샘플 ${valid.length}` + (balanceTubes.length ? ` + 균형용 ${balanceTubes.length}` : '');
+
+  const advice = [];
+  balanceTubes.forEach(t => advice.push(`${t.hole}번 자리에 ${t.liquid > 0.0005 ? '물 ' + fmtVolume(t.liquid) + '를 넣은' : '빈'} 균형용 튜브를 놓으세요.`));
+  if (!ok && res.topUp) {
+    advice.push('그래도 허용 불균형을 넘습니다. 다음과 같이 보충하면 0이 됩니다: ' + res.topUp.items.map(({k, ml}) => {
+      const t = res.tubes[k];
+      return `${t.hole}번 ${t.sample ? '#' + t.sample.idx : '균형용 튜브'}에 ${fmtVolume(ml)}`;
+    }).join(', ') + '.');
+  } else if (!ok) advice.push('그래도 허용 불균형을 넘습니다. 샘플을 나눠 돌리거나 양을 맞춰 주세요.');
+  const ul = document.getElementById('advice');
+  ul.replaceChildren(...advice.map(text => { const li = document.createElement('li'); li.textContent = text; return li; }));
+
+  const half = ROTOR_HOLES / 2, byHole = {};
+  tubes.forEach(t => { byHole[t.hole] = t; });
+  document.getElementById('pairRows').replaceChildren(...tubes.map(t => {
     const tr = document.createElement('tr');
-    const cells = [
-      [s.hole + '번'], [`#${s.a.idx} ${s.a.name}`, 'name'], [fmtVolume(s.a.volume_ml), 'num'],
-      [s.hole + half + '번'],
-      [s.b ? `#${s.b.idx} ${s.b.name}` : '균형용 튜브 (물)', 'name'],
-      [fmtVolume(s.b ? s.b.volume_ml : s.water), 'num'],
-      [s.diffG.toFixed(3) + ' g', 'num'],
-      [!s.over ? (s.b ? '허용 범위' : '균형용 튜브와 짝')
-        : `⚠ #${s.light.idx}에 ${fmtVolume(s.diffMl)} 보충, 또는 각각 물 ${fmtVolume(s.a.volume_ml)} / ${fmtVolume(s.b.volume_ml)} 균형용 튜브와 따로 짝짓기`, 'todo'],
-    ];
-    if (s.over) tr.className = 'over';
-    cells.forEach(([text, cls]) => {
+    if (!t.sample) tr.className = 'bal';
+    const opp = (t.hole - 1 + half) % ROTOR_HOLES + 1, o = byHole[opp];
+    [[t.hole + '번'], [label(t), 'name'], [fmtVolume(t.liquid), 'num'], [t.mass.toFixed(3) + ' g', 'num'],
+     [`${opp}번 ` + (o ? (o.sample ? '#' + o.sample.idx : '균형용') : '빈자리')]].forEach(([text, cls]) => {
       const td = document.createElement('td');
       td.textContent = text; if (cls) td.className = cls;
       tr.append(td);
@@ -316,15 +478,20 @@ function renderBalance(valid) {
     return tr;
   }));
 
-  // 로터 그림: 1번이 맨 위, 시계 방향
-  const fill = {a: 'var(--a)', b: 'var(--b)', spare: 'var(--spare)'};
+  // 로터 그림
   let svg = '<circle r="128" fill="none" stroke="var(--line)" stroke-width="2"/><circle r="10" fill="var(--line)"/>';
   for (let h = 1; h <= ROTOR_HOLES; h++) {
-    const ang = (h - 1) / ROTOR_HOLES * 2 * Math.PI - Math.PI / 2;
-    const x = Math.cos(ang), y = Math.sin(ang), t = holes[h];
-    svg += `<circle cx="${(x * 98).toFixed(1)}" cy="${(y * 98).toFixed(1)}" r="11.5" fill="${t ? fill[t.cls] : 'none'}" stroke="${t ? 'none' : 'var(--line)'}" stroke-width="1.5"/>`;
-    if (t) svg += `<text x="${(x * 98).toFixed(1)}" y="${(y * 98 + 3.8).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">${t.label}</text>`;
+    const x = UX[h - 1], y = UY[h - 1], t = byHole[h];
+    const fill = t ? (t.sample ? 'var(--a)' : 'var(--spare)') : 'none';
+    svg += `<circle cx="${(x * 98).toFixed(1)}" cy="${(y * 98).toFixed(1)}" r="11.5" fill="${fill}" stroke="${t ? 'none' : 'var(--line)'}" stroke-width="1.5"/>`;
+    if (t) svg += `<text x="${(x * 98).toFixed(1)}" y="${(y * 98 + 3.8).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">${t.sample ? t.sample.idx : '물'}</text>`;
     svg += `<text x="${(x * 119).toFixed(1)}" y="${(y * 119 + 3).toFixed(1)}" text-anchor="middle" font-size="8" fill="var(--muted)">${h}</text>`;
+  }
+  if (res.f > 0.0005) { // 남은 불균형 방향 (길이는 허용값 대비, 최대 70)
+    const len = Math.min(70, 20 + 50 * (tol > 0 ? Math.min(1, res.f / (2 * tol)) : 1));
+    const dx = res.x / res.f, dy = res.y / res.f;
+    svg += `<line x1="0" y1="0" x2="${(dx * len).toFixed(1)}" y2="${(dy * len).toFixed(1)}" stroke="var(--err)" stroke-width="3" stroke-linecap="round"/>`
+         + `<circle cx="${(dx * len).toFixed(1)}" cy="${(dy * len).toFixed(1)}" r="4.5" fill="var(--err)"/>`;
   }
   document.getElementById('rotor').innerHTML = svg;
   body.hidden = false;
@@ -365,10 +532,10 @@ function calculate() {
 
 document.getElementById('add').onclick = () => addRow(true);
 document.getElementById('copy').onclick = async (e) => {
-  const lines = ['#\t샘플\t측정 OD\t희석 배수\t실제 OD\t세포 농도 (cells/mL)\t필요한 균액\t그룹\t로터 위치'];
+  const lines = ['#\t샘플\t측정 OD\t희석 배수\t실제 OD\t세포 농도 (cells/mL)\t필요한 균액\t로터 위치'];
   lastResults.forEach(r => lines.push([
     r.idx, r.name, r.measured_od, r.dilution, r.actual_od.toFixed(3),
-    r.cells_per_ml.toExponential(2), fmtVolume(r.volume_ml), r.group || '', r.hole || '',
+    r.cells_per_ml.toExponential(2), fmtVolume(r.volume_ml), r.hole || '',
   ].join('\t')));
   await navigator.clipboard.writeText(lines.join('\n'));
   const btn = e.target; btn.textContent = '복사됨';
